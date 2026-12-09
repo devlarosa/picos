@@ -2,6 +2,7 @@
 
 Webapp para el iPhone: apuntas con la cámara y dibuja el horizonte y el nombre de los picos que se ven desde donde estás.
 Sin backend: todo se calcula en el navegador y basta con servir `web/` por HTTPS (la cámara y la brújula lo exigen).
+Publicada en GitHub Pages: https://devlarosa.github.io/picos/ (cada push a `main` la actualiza).
 
 - **Relieve**: teselas de elevación *terrarium* de AWS Open Data (mundiales), descargadas según haga falta.
 - **Picos**: OpenStreetMap (Overpass) y Wikidata a la vez, combinados; con que responda uno basta.
