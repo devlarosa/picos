@@ -11,7 +11,8 @@ Publicada en GitHub Pages: https://devlarosa.github.io/picos/ (cada push a `main
 - **Brújula**: falla unos grados; arrastra la imagen para alinear el dibujo con las montañas (se guarda).
   Pellizcar cambia el campo de visión; doble toque quita el ajuste.
 
-Probar en el ordenador, sin GPS: `web/index.html?lat=43.0405&lon=-4.4527&rumbo=300&panorama` (Piedrasluengas, mirando a los Picos de Europa).
+Probar en el ordenador, sin GPS: `web/index.html?lat=43.0405&lon=-4.4527&rumbo=300&panorama` (Piedrasluengas, mirando a los Picos de Europa); con `&ocultos`, también los tapados.
+`web/depurar.html?lat=..&lon=..&rumbo=..&ancho=..` lista cada pico con su margen sobre el horizonte (para entender por qué no sale).
 
 | Fichero | Qué hace |
 |---|---|

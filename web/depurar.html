@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><body style="font:11px monospace;background:#fff;color:#000;margin:4px"><pre id="s">calculando…</pre>
+<script>
+const p = new URLSearchParams(location.search), w = new Worker('horizonte.js');
+w.onerror = (e) => { s.textContent = 'ERROR worker: ' + e.message + ' línea ' + e.lineno; };
+let n = 0; const t0 = Date.now(); setInterval(() => { if (s.textContent.startsWith('calculando')) s.textContent = 'calculando… ' + ((Date.now() - t0) / 1000).toFixed(0) + ' s · último: ' + ultimo; }, 500); let ultimo = '';
+w.onmessage = (e) => {
+  const m = e.data; ultimo = JSON.stringify(m).slice(0, 120); if (m.tipo !== 'resultado') { if (m.tipo === 'error') s.textContent = m.mensaje; return; }
+  const az0 = Number(p.get('rumbo') || 0), ancho = Number(p.get('ancho') || 45);
+  const hz = (az) => m.horizonte[Math.round(az / m.pasoAz) % m.horizonte.length] * 180 / Math.PI;
+  const l = m.picos.filter((x) => Math.abs(((x.az - az0 + 540) % 360) - 180) < ancho).map((x) => ({ ...x, falta: x.ang - hz(x.az) }))
+    .sort((a, b) => b.falta - a.falta).slice(0, 45);
+  s.textContent = `h0 ${m.h0.toFixed(0)} · ${m.picos.length} picos · caídas ${m.descargas.caidas}\n` + l.map((x) => `${x.visible ? 'SÍ' : 'no'} ${x.nombre.slice(0, 22).padEnd(22)} ${String(x.ele).padStart(4)} ${(x.dist / 1000).toFixed(0).padStart(3)}km az${x.az.toFixed(0).padStart(4)} ang${x.ang.toFixed(2).padStart(6)} hz${hz(x.az).toFixed(2).padStart(6)} falta${x.falta.toFixed(2).padStart(6)} ${x.fuente}`).join('\n');
+};
+w.postMessage({ tipo: 'calcular', lat: Number(p.get('lat')), lon: Number(p.get('lon')), radioKm: Number(p.get('radio') || 100) });
+</script>

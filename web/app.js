@@ -9,10 +9,12 @@ const R = 6371000;
 
 // ------------------------------------------------------------ estado
 const guardado = JSON.parse(localStorage.getItem('picos') || '{}');
-const cfg = Object.assign({ radioKm: 60, fovLargo: 67, crestas: true, ocultos: false, ajusteRumbo: 0, ajusteCabeceo: 0 }, guardado);
+const cfg = Object.assign({ radioKm: 100, fovLargo: 67, crestas: true, ocultos: false, ajusteRumbo: 0, ajusteCabeceo: 0 }, guardado);
+if (!cfg.version) { cfg.radioKm = Math.max(cfg.radioKm, 100); cfg.version = 2; }   // 60 km se quedaba corto (desde León no llegaba a la Cordillera)
 const guardarCfg = () => localStorage.setItem('picos', JSON.stringify(cfg));
 
 const params = new URLSearchParams(location.search);
+if (params.has('ocultos')) cfg.ocultos = true;   // para probar (no se guarda)
 const st = {
   modo: 'camara',            // 'camara' | 'panorama'
   ubic: null,                // { lat, lon, precision, manual }
@@ -42,9 +44,11 @@ trabajador.onmessage = (e) => {
   else if (m.tipo === 'resultado') {
     st.calculando = false; st.datos = m; st.segmentos = unirCrestas(m);
     $('#progreso').hidden = true;
-    aviso(m.descargas.fallosPicos ? `No se pudieron bajar los picos de ${m.descargas.fallosPicos} zonas (sin cobertura o servidores caídos). Vuelve a calcular con red.`
-      : m.descargas.fuentesCaidas ? 'Una de las dos fuentes de picos no respondió: puede faltar alguno menor. Se reintentará mañana.' : '');
+    avisoPicos(m.descargas.fallosPicos, m.descargas.caidas, m.descargas.pendiente);
     mostrarGuardado(m.guardado);
+  } else if (m.tipo === 'picos' && st.datos) {   // Overpass llegó tarde: sus picos se añaden
+    st.datos.picos = m.picos;
+    avisoPicos(m.fallosPicos, m.caidas, false);
   } else if (m.tipo === 'error') {
     st.calculando = false; $('#progreso').hidden = true;
     aviso(`Error: ${m.mensaje}. Si no hay cobertura, esta zona no estaba descargada.`);
@@ -55,6 +59,11 @@ function barra(frac, texto) {
   $('#progreso').hidden = false;
   $('#progreso i').style.width = `${Math.round(frac * 100)}%`;
   aviso(texto);
+}
+function avisoPicos(sinPicos, caidas, pendiente) {
+  aviso(sinPicos ? `Sin picos en ${sinPicos} zonas (sin cobertura o servidores caídos). Vuelve a calcular con red.`
+    : caidas.length ? `No respondió ${caidas.join(' ni ')}: puede faltar algún pico. Se reintentará en unas horas.`
+      : pendiente ? 'OpenStreetMap va lento: sus picos se añadirán al llegar.' : '');
 }
 function aviso(t) { $('#linea-aviso').hidden = !t; $('#linea-aviso').textContent = t || ''; }
 function mostrarGuardado(g) { $('#a-guardado').textContent = `Guardado en el móvil: ${nf(g.teselas)} teselas de relieve y ${nf(g.celdasPicos)} zonas de picos.`; }
@@ -180,19 +189,22 @@ function trazo(c, puntos) {
 }
 function textoCentro(c, v, t) { c.fillStyle = '#fff'; c.font = '16px system-ui'; c.textAlign = 'center'; c.fillText(t, v.W / 2, v.H / 2); }
 
-// Etiquetas en filas arriba, sin solaparse; prioridad a los más altos y cercanos.
+// Etiquetas en filas arriba, sin solaparse; prioridad a los visibles, y entre ellos a los más altos y cercanos.
+// Con «picos tapados», también los que quedan poco por debajo del horizonte (en gris).
+const TAPADO_MAX = 0.5;   // grados por debajo del horizonte que aún se etiquetan como tapados
+function margen(d, p) { return p.ang - grd(d.horizonte[Math.round(p.az / d.pasoAz) % d.horizonte.length]); }
 function etiquetas(c, v, d, medio, paraFoto) {
   const lista = d.picos
-    .filter((p) => (p.visible || cfg.ocultos) && Math.abs(envolver(p.az - v.rumbo)) < medio)
+    .filter((p) => (p.visible || (cfg.ocultos && margen(d, p) > -TAPADO_MAX)) && Math.abs(envolver(p.az - v.rumbo)) < medio)
     .map((p) => ({ p, xy: proyectar(v, p.az, p.ang) }))
     .filter((o) => o.xy && o.xy[0] >= 0 && o.xy[0] <= v.W && o.xy[1] <= v.H);
-  for (const o of lista) if (!o.p.visible) { c.fillStyle = 'rgba(255,255,255,.35)'; c.beginPath(); c.arc(o.xy[0], o.xy[1], 2.5, 0, 7); c.fill(); }
-  const vis = lista.filter((o) => o.p.visible)
-    .sort((a, b) => (b.p.ele - b.p.dist / 25) - (a.p.ele - a.p.dist / 25));
+  const prioridad = (o) => (o.p.visible ? 1e6 : 0) + o.p.ele - o.p.dist / 25;
+  lista.sort((a, b) => prioridad(b) - prioridad(a));
   const FILAS = 7, ALTO = 34, ARRIBA = 92, ocupado = Array.from({ length: FILAS }, () => []);
   c.textAlign = 'left';
-  for (const o of vis) {
-    const nombre = o.p.nombre, detalle = `${nf(o.p.ele)} m · ${nf(o.p.dist / 1000, o.p.dist < 10000 ? 1 : 0)} km`;
+  for (const o of lista) {
+    const tapado = !o.p.visible;
+    const nombre = o.p.nombre, detalle = `${nf(o.p.ele)} m · ${nf(o.p.dist / 1000, o.p.dist < 10000 ? 1 : 0)} km${tapado ? ' · tapado' : ''}`;
     c.font = '600 13px -apple-system, system-ui, sans-serif';
     const w = Math.max(c.measureText(nombre).width, (c.font = '11px -apple-system, system-ui, sans-serif', c.measureText(detalle).width)) + 12;
     const x0 = Math.min(Math.max(4, o.xy[0] - 6), v.W - w - 4);
@@ -201,14 +213,16 @@ function etiquetas(c, v, d, medio, paraFoto) {
     const y = ARRIBA + fila * ALTO;
     if (o.xy[1] < y + 28) continue;   // el pico está más arriba que su etiqueta: no cabe
     ocupado[fila].push([x0 - 4, x0 + w + 4]);
-    // línea guía y punto
+    c.globalAlpha = tapado ? 0.55 : 1;
+    if (tapado) c.setLineDash([3, 3]);
     c.strokeStyle = 'rgba(255,255,255,.6)'; c.lineWidth = 1;
     c.beginPath(); c.moveTo(o.xy[0], y + 28); c.lineTo(o.xy[0], o.xy[1]); c.stroke();
-    c.fillStyle = '#ffd166'; c.beginPath(); c.arc(o.xy[0], o.xy[1], 3, 0, 7); c.fill();
-    // caja
+    c.setLineDash([]);
+    c.fillStyle = tapado ? '#b8c2cc' : '#ffd166'; c.beginPath(); c.arc(o.xy[0], o.xy[1], 3, 0, 7); c.fill();
     c.fillStyle = 'rgba(10,14,18,.62)'; caja(c, x0, y, w, 28, 6); c.fill();
     c.fillStyle = '#fff'; c.font = '600 13px -apple-system, system-ui, sans-serif'; c.fillText(nombre, x0 + 6, y + 12.5);
     c.fillStyle = '#c8d1da'; c.font = '11px -apple-system, system-ui, sans-serif'; c.fillText(detalle, x0 + 6, y + 24);
+    c.globalAlpha = 1;
     if (!paraFoto) st.cajas.push({ x: x0, y, w, h: 28, p: o.p });
   }
 }
@@ -225,7 +239,11 @@ function bucle() {
 function pintarEstado() {
   const u = st.ubic, d = st.datos, v = vista(), partes = [];
   if (u) partes.push(u.manual ? '📍 punto manual' : `📍 ±${nf(u.precision)} m`);
-  if (d) partes.push(`<b>${nf(d.suelo ?? 0)} m</b>`, `${d.picos.filter((p) => p.visible).length} picos a la vista`);
+  if (d) {
+    const vis = d.picos.filter((p) => p.visible).length;
+    partes.push(`<b>${nf(d.suelo ?? 0)} m</b>`, `${vis} picos a la vista de ${d.picos.length} en ${d.radioKm} km`);
+    if (!vis && d.picos.length && !cfg.ocultos) partes.push('<b>el terreno cercano los tapa</b>: activa «picos tapados» en Ajustes o busca un sitio más despejado');
+  }
   partes.push(`rumbo <b>${nf(((v.rumbo % 360) + 360) % 360)}°</b>`);
   if (st.modo === 'camara') {
     if (!st.sensor.hay) partes.push('sin brújula');

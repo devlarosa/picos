@@ -3,7 +3,7 @@
 'use strict';
 
 const TESELAS = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
-const OVERPASS = ['https://overpass.kumi.systems/api/interpreter', 'https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
 const R = 6371000;               // radio terrestre (m)
 const REFRACCION = 0.13;         // coeficiente de refracción atmosférica habitual
 const ALTURA_OJOS = 1.7;         // sobre el suelo
@@ -126,7 +126,7 @@ const nivelPara = (d) => NIVELES.find((n) => d <= n.hasta).z;
 // Overpass tiene más picos pero sus servidores públicos fallan a menudo; Wikidata tiene los conocidos y responde bien.
 // Se piden los dos a la vez; con uno basta. Lo que falte se vuelve a pedir al día siguiente (si hay red).
 const WIKIDATA = 'https://query.wikidata.org/sparql';
-const UN_DIA = 86_400_000;
+const REINTENTO = 6 * 3_600_000;   // una fuente que falló se vuelve a pedir pasadas 6 h
 const NO_ES_PICO = /^(sierra|cordillera|collad[oa]|puerto|macizo|montes? de|serran[ií]a|cadena|alto de la sierra|paso|portillo|valle)\b/i;
 const claveCelda = (a, o) => `${a.toFixed(1)},${o.toFixed(1)}`;
 const normal = (t) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s*\(.*?\)\s*/g, ' ').trim().toLowerCase();
@@ -142,7 +142,7 @@ async function desdeOverpass(caja) {
   let ultimoError;
   for (const url of OVERPASS) {
     try {
-      return await con(40_000, async (signal) => {
+      return await con(25_000, async (signal) => {
         const r = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: consulta }), signal });
         if (!r.ok) throw new Error(`Overpass ${r.status}`);
         const j = JSON.parse(await r.text());   // los errores llegan a veces como HTML (no es JSON) o con «remark»
@@ -185,51 +185,100 @@ function combinar(osm, wd) {
   return lista;
 }
 
-// celdas: [[lat, lon, guardado|undefined]]. Devuelve los picos de todas y guarda lo nuevo.
-async function pedirPicos(celdas) {
-  const necesitan = (f) => celdas.filter(([, , g]) => !g || (!g.fuentes.includes(f) && Date.now() - g.cuando > UN_DIA));
-  const paraOsm = necesitan('osm'), paraWd = necesitan('wd');
-  const caja = (cs) => {
-    const sur = Math.min(...cs.map((c) => c[0])), oeste = Math.min(...cs.map((c) => c[1]));
-    return [sur, oeste, Math.max(...cs.map((c) => c[0])) + CELDA_PICOS, Math.max(...cs.map((c) => c[1])) + CELDA_PICOS];
-  };
-  const [rOsm, rWd] = await Promise.allSettled([
-    paraOsm.length ? desdeOverpass(caja(paraOsm).join(',')) : Promise.resolve(null),
-    paraWd.length ? (() => {
-      const [s, o, n, e] = caja(paraWd), cLat = (s + n) / 2, cLon = (o + e) / 2;
-      const radio = Math.hypot((n - s) * 111, (e - o) * 111 * Math.cos(rad(cLat))) / 2 + 1;
-      return desdeWikidata(cLat, cLon, radio);
-    })() : Promise.resolve(null),
-  ]);
-  const nuevosOsm = rOsm.status === 'fulfilled' ? rOsm.value : null, nuevosWd = rWd.status === 'fulfilled' ? rWd.value : null;
-  const enCelda = (lista, a, o) => (lista || []).filter((p) => p.lat >= a && p.lat < a + CELDA_PICOS && p.lon >= o && p.lon < o + CELDA_PICOS);
-  const todos = [];
-  let fallidas = 0;
-  for (const [a, o, g] of celdas) {
-    const antes = g || { osm: [], wd: [], fuentes: [], cuando: 0 };
-    const osm = nuevosOsm && paraOsm.some((c) => c[0] === a && c[1] === o) ? enCelda(nuevosOsm, a, o) : antes.osm;
-    const wd = nuevosWd && paraWd.some((c) => c[0] === a && c[1] === o) ? enCelda(nuevosWd, a, o) : antes.wd;
-    const fuentes = new Set(antes.fuentes);
-    if (nuevosOsm && paraOsm.some((c) => c[0] === a && c[1] === o)) fuentes.add('osm');
-    if (nuevosWd && paraWd.some((c) => c[0] === a && c[1] === o)) fuentes.add('wd');
-    const nuevo = { osm, wd, fuentes: [...fuentes], cuando: Date.now() };
-    if (!g || nuevo.fuentes.length !== antes.fuentes.length || (!fuentes.size)) await guardar('picos', claveCelda(a, o), nuevo);
-    if (!fuentes.size) fallidas++;
-    todos.push(...combinar(osm, wd));
-  }
-  return { picos: todos, fallidas, fallos: [rOsm, rWd].filter((r) => r.status === 'rejected').length, osm: !!nuevosOsm || null, wd: !!nuevosWd || null };
+// Celdas de medio grado alrededor del punto, con lo guardado de cada una.
+async function celdasDe(lat, lon, r) {
+  const dLat = grd(r / R), dLon = grd(r / (R * Math.cos(rad(lat))));
+  const celdas = [];
+  for (let a = Math.floor((lat - dLat) / CELDA_PICOS) * CELDA_PICOS; a < lat + dLat; a += CELDA_PICOS)
+    for (let o = Math.floor((lon - dLon) / CELDA_PICOS) * CELDA_PICOS; o < lon + dLon; o += CELDA_PICOS) {
+      const c = { a: +a.toFixed(4), o: +o.toFixed(4) };
+      let g = await leer('picos', claveCelda(c.a, c.o));
+      if (Array.isArray(g)) g = { osm: g, wd: [], fuentes: ['osm'], cuando: 0 };   // formato antiguo
+      c.g = g || { osm: [], wd: [], fuentes: [], cuando: 0 };
+      c.nueva = !g;
+      celdas.push(c);
+    }
+  return celdas;
 }
+
+// Lanza las dos peticiones (solo para las celdas que lo necesiten). Devuelve promesas que nunca fallan.
+function lanzarPicos(celdas) {
+  const necesitan = (f) => celdas.filter((c) => !c.g.fuentes.includes(f) && (c.nueva || Date.now() - c.g.cuando > REINTENTO));
+  const caja = (cs) => [Math.min(...cs.map((c) => c.a)), Math.min(...cs.map((c) => c.o)),
+    Math.max(...cs.map((c) => c.a)) + CELDA_PICOS, Math.max(...cs.map((c) => c.o)) + CELDA_PICOS];
+  const envolver = (celdasF, promesa) => promesa.then((lista) => ({ celdas: celdasF, lista }), (error) => ({ celdas: celdasF, error }));
+  const paraOsm = necesitan('osm'), paraWd = necesitan('wd');
+  return {
+    osm: paraOsm.length ? envolver(paraOsm, desdeOverpass(caja(paraOsm).join(','))) : null,
+    wd: paraWd.length ? envolver(paraWd, (() => {
+      const [s, o, n, e] = caja(paraWd), cLat = (s + n) / 2, cLon = (o + e) / 2;
+      return desdeWikidata(cLat, cLon, Math.hypot((n - s) * 111, (e - o) * 111 * Math.cos(rad(cLat))) / 2 + 1);
+    })()) : null,
+  };
+}
+
+// Reparte lo recibido de una fuente entre sus celdas y lo guarda (si falló, guarda el intento para no repetirlo enseguida).
+async function aplicar(fuente, res) {
+  for (const c of res.celdas) {
+    if (!res.error) {
+      c.g[fuente] = res.lista.filter((p) => p.lat >= c.a && p.lat < c.a + CELDA_PICOS && p.lon >= c.o && p.lon < c.o + CELDA_PICOS);
+      if (!c.g.fuentes.includes(fuente)) c.g.fuentes.push(fuente);
+    }
+    c.g.cuando = Date.now();
+    await guardar('picos', claveCelda(c.a, c.o), c.g);
+  }
+}
+const todosLosPicos = (celdas) => celdas.flatMap((c) => combinar(c.g.osm, c.g.wd));
 
 // ------------------------------------------------------------ cálculo
 // Ángulo de elevación (rad) de un punto a distancia d con altura h, visto desde h0, con curvatura y refracción.
 const angulo = (h, d, h0) => Math.atan2(h - h0 - (d * d) / (2 * R) * (1 - REFRACCION), d);
 const pasoSiguiente = (d) => Math.max(15, d * 0.008);
+const esperar = (ms) => new Promise((ok) => setTimeout(() => ok(null), ms));
+let calculo = 0;   // el último cálculo pedido; los anteriores dejan de enviar cosas
+
+// Qué picos se ven desde el punto: rayo propio hasta cada candidato.
+function visibilidad(picos, { lat, lon, r, h0, horizonte }) {
+  const cosLat = Math.cos(rad(lat)), vistos = [], unicos = new Map();
+  for (const p of picos) unicos.set(`${p.nombre}|${p.lat.toFixed(4)}|${p.lon.toFixed(4)}`, p);
+  for (const p of unicos.values()) {
+    const dN = (p.lat - lat) * (Math.PI / 180) * R, dE = (p.lon - lon) * (Math.PI / 180) * R * cosLat;
+    const d = Math.hypot(dN, dE);
+    if (d > r || d < 50) continue;
+    const az = (grd(Math.atan2(dE, dN)) + 360) % 360;
+    const dem = altura(p.lat, p.lon, nivelPara(d));
+    // la altura de los datos es más fiable que el relieve suavizado, salvo que sea un disparate
+    const ele = p.ele != null && (!Number.isFinite(dem) || Math.abs(p.ele - dem) < 400) ? p.ele : dem;
+    if (!Number.isFinite(ele)) continue;
+    const ang = angulo(ele, d, h0);
+    let visible = false;
+    if (ang >= horizonte[Math.round(az / PASO_AZ) % N_AZ] - rad(1)) {   // candidato: comprobar el rayo hasta el pico
+      const sa = dE / d, ca = dN / d, fin = d - Math.max(120, d * 0.015);
+      let max = -Math.PI / 2;
+      for (let s = 20; s < fin; s += pasoSiguiente(s)) {
+        const h = altura(lat + grd((s * ca) / R), lon + grd((s * sa) / (R * cosLat)), nivelPara(s));
+        if (Number.isFinite(h)) max = Math.max(max, angulo(h, s, h0));
+      }
+      visible = ang >= max - rad(0.05);
+    }
+    vistos.push({ nombre: p.nombre, fuente: p.fuente, ele: Math.round(ele), eleOsm: p.ele, lat: p.lat, lon: p.lon, az, ang: grd(ang), dist: d, visible });
+  }
+  return vistos;
+}
 
 async function calcular({ lat, lon, radioKm }) {
+  const yo = ++calculo;
   const r = radioKm * 1000;
   const estado = { red: 0, cache: 0 };
+  // 0. los picos se piden ya, mientras baja el relieve
+  const celdas = await celdasDe(lat, lon, r);
+  const peticion = lanzarPicos(celdas);
+  const estadoFuente = { osm: peticion.osm ? 'pendiente' : 'ok', wd: peticion.wd ? 'pendiente' : 'ok' };
+  const aplicada = (f) => (res) => aplicar(f, res).then(() => { estadoFuente[f] = res.error ? 'caida' : 'ok'; });
+  const hechoOsm = peticion.osm?.then(aplicada('osm')), hechoWd = peticion.wd?.then(aplicada('wd'));
+
   // 1. relieve
-  const lista = NIVELES.flatMap((n, i) => teselasNecesarias(lat, lon, Math.min(r, n.hasta === Infinity ? r : n.hasta) + 2000, n.z));
+  const lista = NIVELES.flatMap((n) => teselasNecesarias(lat, lon, Math.min(r, n.hasta) + 2000, n.z));
   let hechas = 0;
   avisar({ tipo: 'progreso', fase: 'relieve', hechas, total: lista.length });
   const cola = [...lista];
@@ -240,23 +289,8 @@ async function calcular({ lat, lon, radioKm }) {
       avisar({ tipo: 'progreso', fase: 'relieve', hechas: ++hechas, total: lista.length });
     }
   }));
-  // 2. picos (por celdas de medio grado, que se reutilizan entre zonas)
-  avisar({ tipo: 'progreso', fase: 'picos', hechas: 0, total: 1 });
-  const dLat = grd(r / R), dLon = grd(r / (R * Math.cos(rad(lat))));
-  const celdas = [];
-  for (let a = Math.floor((lat - dLat) / CELDA_PICOS) * CELDA_PICOS; a < lat + dLat; a += CELDA_PICOS)
-    for (let o = Math.floor((lon - dLon) / CELDA_PICOS) * CELDA_PICOS; o < lon + dLon; o += CELDA_PICOS) celdas.push([+a.toFixed(4), +o.toFixed(4)]);
-  const conGuardado = [];
-  for (const [a, o] of celdas) {
-    let g = await leer('picos', claveCelda(a, o));
-    if (Array.isArray(g)) g = { osm: g, wd: [], fuentes: ['osm'], cuando: 0 };   // formato antiguo
-    conGuardado.push([a, o, g]);
-  }
-  const resP = await pedirPicos(conGuardado);
-  const picos = resP.picos, fallosPicos = resP.fallidas;
-  avisar({ tipo: 'progreso', fase: 'picos', hechas: celdas.length, total: celdas.length });
 
-  // 3. horizonte y crestas
+  // 2. horizonte y crestas
   avisar({ tipo: 'progreso', fase: 'calculando', hechas: 0, total: 1 });
   const suelo = altura(lat, lon, NIVELES[0].z);
   const h0 = (Number.isFinite(suelo) ? suelo : 0) + ALTURA_OJOS;
@@ -268,8 +302,7 @@ async function calcular({ lat, lon, radioKm }) {
     let max = -Math.PI / 2, dMax = 0, visible = false, n = 0;
     const propias = [];
     for (let d = 20; d <= r; d += pasoSiguiente(d)) {
-      const la = lat + grd((d * ca) / R), lo = lon + grd((d * sa) / (R * cosLat));
-      const h = altura(la, lo, nivelPara(d));
+      const h = altura(lat + grd((d * ca) / R), lon + grd((d * sa) / (R * cosLat)), nivelPara(d));
       if (!Number.isFinite(h)) continue;
       const ang = angulo(h, d, h0);
       if (ang >= max) { max = ang; dMax = d; visible = true; }
@@ -280,50 +313,34 @@ async function calcular({ lat, lon, radioKm }) {
     }
     horizonte[i] = max; distHorizonte[i] = dMax;
     // las crestas más lejanas son las más altas en pantalla: se guardan las últimas
-    const desde = Math.max(0, propias.length / 2 - MAX_CRESTAS);
-    for (let k = desde; k < propias.length / 2; k++, n++) {
+    for (let k = Math.max(0, propias.length / 2 - MAX_CRESTAS); k < propias.length / 2; k++, n++) {
       crestas[(i * MAX_CRESTAS + n) * 2] = propias[k * 2];
       crestas[(i * MAX_CRESTAS + n) * 2 + 1] = propias[k * 2 + 1];
     }
     if (i % 90 === 0) avisar({ tipo: 'progreso', fase: 'calculando', hechas: i, total: N_AZ });
   }
 
-  // 4. qué picos se ven: rayo propio hasta cada uno
-  const vistos = [];
-  const unicos = new Map();
-  for (const p of picos) unicos.set(`${p.nombre}|${p.lat.toFixed(4)}|${p.lon.toFixed(4)}`, p);
-  for (const p of unicos.values()) {
-    const dN = (p.lat - lat) * (Math.PI / 180) * R, dE = (p.lon - lon) * (Math.PI / 180) * R * cosLat;
-    const d = Math.hypot(dN, dE);
-    if (d > r || d < 50) continue;
-    const az = (grd(Math.atan2(dE, dN)) + 360) % 360;
-    const dem = altura(p.lat, p.lon, nivelPara(d));
-    // la altura de OSM es más fiable que el relieve suavizado, salvo que sea un disparate
-    const ele = p.ele != null && (!Number.isFinite(dem) || Math.abs(p.ele - dem) < 400) ? p.ele : dem;
-    if (!Number.isFinite(ele)) continue;
-    const ang = angulo(ele, d, h0);
-    const hz = horizonte[Math.round(az / PASO_AZ) % N_AZ];
-    let visible = false;
-    if (ang >= hz - rad(1)) {   // candidato: comprobar el rayo hasta el pico
-      const sa = dE / d, ca = dN / d, fin = d - Math.max(120, d * 0.015);
-      let max = -Math.PI / 2;
-      for (let s = 20; s < fin; s += pasoSiguiente(s)) {
-        const h = altura(lat + grd((s * ca) / R), lon + grd((s * sa) / (R * cosLat)), nivelPara(s));
-        if (Number.isFinite(h)) max = Math.max(max, angulo(h, s, h0));
-      }
-      visible = ang >= max - rad(0.05);
-    }
-    vistos.push({ nombre: p.nombre, fuente: p.fuente, ele: Math.round(ele), eleOsm: p.ele, lat: p.lat, lon: p.lon, az, ang: grd(ang), dist: d, visible });
-  }
-
-  const resultado = {
+  // 3. picos: se espera a Wikidata (suele tardar segundos) y, como mucho 5 s más, a Overpass; si tarda, va después
+  avisar({ tipo: 'progreso', fase: 'picos', hechas: 0, total: 1 });
+  await Promise.race([Promise.all([hechoWd, hechoOsm]), Promise.all([hechoWd, esperar(5000)])]);
+  const vista = { lat, lon, r, h0, horizonte: horizonte.slice() };
+  const caidas = () => [estadoFuente.osm === 'caida' && 'OpenStreetMap', estadoFuente.wd === 'caida' && 'Wikidata'].filter(Boolean);
+  const sinPicos = () => celdas.filter((c) => !c.g.fuentes.length).length;
+  if (yo !== calculo) return;
+  postMessage({
     tipo: 'resultado', lat, lon, radioKm, h0, suelo, pasoAz: PASO_AZ, maxCrestas: MAX_CRESTAS,
-    horizonte, distHorizonte, crestas, picos: vistos,
-    descargas: { teselasRed: estado.red, teselasCache: estado.cache, celdasPicos: celdas.length, fallosPicos, fuentesCaidas: resP.fallos },
+    horizonte, distHorizonte, crestas, picos: visibilidad(todosLosPicos(celdas), vista),
+    descargas: { teselasRed: estado.red, teselasCache: estado.cache, celdasPicos: celdas.length, fallosPicos: sinPicos(), caidas: caidas(), pendiente: estadoFuente.osm === 'pendiente' },
     guardado: { teselas: await contar('teselas'), celdasPicos: await contar('picos') },
-  };
-  alturas.clear();   // libera memoria: lo descargado ya está en IndexedDB
-  postMessage(resultado, [horizonte.buffer, distHorizonte.buffer, crestas.buffer]);
+  }, [horizonte.buffer, distHorizonte.buffer, crestas.buffer]);
+
+  // 4. si Overpass llega tarde, se añaden sus picos
+  if (estadoFuente.osm === 'pendiente') {
+    await hechoOsm;
+    if (yo !== calculo) return;
+    postMessage({ tipo: 'picos', picos: visibilidad(todosLosPicos(celdas), vista), caidas: caidas(), fallosPicos: sinPicos() });
+  }
+  if (yo === calculo) alturas.clear();   // libera memoria: lo descargado ya está en IndexedDB
 }
 
 onmessage = async (e) => {
