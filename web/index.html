@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0d1116">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Picos">
+<title>Picos</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icono.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icono-180.png">
+<link rel="stylesheet" href="estilo.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<video id="video" playsinline muted autoplay></video>
+<canvas id="lienzo"></canvas>
+
+<header class="estado">
+  <div id="linea-estado">—</div>
+  <div id="linea-aviso" class="aviso" hidden></div>
+  <div id="progreso" class="progreso" hidden><i></i></div>
+</header>
+
+<button id="movido" class="movido" type="button" hidden></button>
+
+<nav class="barra">
+  <button id="b-modo" type="button">Panorama</button>
+  <button id="b-foto" type="button">Foto</button>
+  <button id="b-centrar" type="button" hidden>Norte</button>
+  <button id="b-ajustes" type="button">Ajustes</button>
+</nav>
+
+<div id="ficha" class="ficha" hidden></div>
+
+<section id="inicio" class="inicio">
+  <div class="caja">
+    <h1>Picos</h1>
+    <p>Apunta con la cámara y te dice qué montañas ves. Usa la ubicación, la brújula y la cámara; nada sale del móvil.</p>
+    <button id="b-empezar" class="primario" type="button">Empezar</button>
+    <button id="b-sin-camara" type="button">Solo panorama (sin cámara)</button>
+    <p class="nota">La primera vez en una zona descarga el relieve y los picos (unos MB). Después funciona sin cobertura.</p>
+  </div>
+</section>
+
+<dialog id="ajustes">
+  <form method="dialog">
+    <h2>Ajustes</h2>
+    <label>Radio de cálculo
+      <select id="a-radio"><option>30</option><option>60</option><option>100</option><option>150</option></select> km</label>
+    <label>Campo de visión de la cámara (lado largo)
+      <input id="a-fov" type="number" min="30" max="120" step="0.5"> °</label>
+    <label class="casilla"><input id="a-crestas" type="checkbox"> Dibujar crestas</label>
+    <label class="casilla"><input id="a-ocultos" type="checkbox"> Mostrar picos tapados (puntos)</label>
+    <fieldset>
+      <legend>Ubicación</legend>
+      <label>Manual (lat, lon)
+        <input id="a-punto" type="text" inputmode="decimal" placeholder="42.84, -4.85"></label>
+      <div class="fila">
+        <button id="a-usar-punto" type="button">Calcular aquí</button>
+        <button id="a-gps" type="button">Volver al GPS</button>
+      </div>
+      <p class="nota">Calcular en un punto antes de ir deja la zona guardada para usarla sin cobertura.</p>
+    </fieldset>
+    <p id="a-guardado" class="nota"></p>
+    <div class="fila">
+      <button id="a-vaciar" type="button">Borrar datos guardados</button>
+      <button id="a-ajuste-cero" type="button">Quitar ajuste de brújula</button>
+    </div>
+    <p class="nota">Arrastra la imagen para alinear el dibujo con las montañas reales (la brújula del móvil falla unos grados). Pellizca para el campo de visión. Doble toque: quita el ajuste.</p>
+    <p class="nota">Datos: © colaboradores de OpenStreetMap (ODbL) y Wikidata (CC0) · relieve: Terrain Tiles (AWS Open Data: SRTM, Copernicus y otros).</p>
+    <button class="primario" value="ok">Hecho</button>
+  </form>
+</dialog>
+</body>
+</html>
