@@ -13,15 +13,19 @@ button { font: inherit; color: var(--texto); background: rgba(20, 26, 33, .72); 
 button:active { background: rgba(60, 70, 80, .8); }
 button.primario { background: var(--acento); color: #1b1b1b; border-color: transparent; font-weight: 600; }
 
-.estado { position: fixed; top: 0; left: 0; right: 0; padding: calc(env(safe-area-inset-top) + 8px) 14px 8px;
-  font-size: 12.5px; color: var(--suave); text-shadow: 0 1px 2px #000; pointer-events: none;
-  background: linear-gradient(rgba(0, 0, 0, .55), transparent); }
+/* El texto empieza bien por debajo de la barra de estado: iOS difumina la franja que queda justo debajo de ella */
+.estado { position: fixed; top: 0; left: 0; right: 0; padding: calc(env(safe-area-inset-top) + 22px) 14px 14px;
+  font-size: 13px; color: var(--suave); text-shadow: 0 1px 2px #000; pointer-events: none;
+  background: linear-gradient(rgba(0, 0, 0, .78) 0, rgba(0, 0, 0, .6) 70%, transparent); }
+.consejo { margin-top: 6px; padding: 6px 10px; border-radius: 10px; background: rgba(0, 0, 0, .5); color: var(--texto);
+  text-shadow: none; font-size: 12.5px; line-height: 1.35; }
+.consejo + .consejo { margin-top: 4px; }
 .estado b { color: var(--texto); font-weight: 600; }
 .aviso { color: var(--acento); margin-top: 3px; }
 .progreso { height: 3px; margin-top: 6px; background: rgba(255, 255, 255, .2); border-radius: 2px; overflow: hidden; }
 .progreso i { display: block; height: 100%; width: 0; background: var(--acento); transition: width .2s; }
 
-.movido { position: fixed; top: calc(env(safe-area-inset-top) + 58px); left: 50%; transform: translateX(-50%); font-size: 13px; }
+.movido { position: fixed; top: calc(env(safe-area-inset-top) + 76px); left: 50%; transform: translateX(-50%); font-size: 13px; }
 
 .barra { position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-content: center; gap: 8px; flex-wrap: wrap;
   padding: 10px 10px calc(env(safe-area-inset-bottom) + 12px); background: linear-gradient(transparent, rgba(0, 0, 0, .5)); }

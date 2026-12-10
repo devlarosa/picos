@@ -1,10 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <defs><linearGradient id="c" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16324f"/><stop offset="1" stop-color="#5d86ad"/></linearGradient></defs>
+  <!-- Macizo de Mampodre nevado (Montaña de Riaño): un crestón ancho, como una muralla, con varias cumbres parecidas -->
+  <defs>
+    <linearGradient id="c" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16324f"/><stop offset="1" stop-color="#6f97bd"/></linearGradient>
+    <linearGradient id="n" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#d6e2ed"/></linearGradient>
+  </defs>
   <rect width="512" height="512" fill="url(#c)"/>
-  <path d="M0 372 L96 262 L150 304 L246 168 L318 262 L362 226 L512 360 L512 512 L0 512 Z" fill="#26323d"/>
-  <path d="M246 168 L282 214 L262 210 L246 230 L228 208 L212 214 Z" fill="#eef3f7"/>
-  <path d="M0 372 L96 262 L150 304 L246 168 L318 262 L362 226 L512 360" fill="none" stroke="#ffffff" stroke-width="10" stroke-linejoin="round"/>
-  <line x1="246" y1="168" x2="246" y2="96" stroke="#ffd166" stroke-width="8"/>
-  <circle cx="246" cy="168" r="14" fill="#ffd166"/>
-  <rect x="178" y="56" width="136" height="44" rx="12" fill="#ffd166"/>
+  <!-- sierras del fondo -->
+  <path d="M0 318 L70 290 L130 300 L200 284 L330 288 L420 276 L512 300 L512 512 L0 512 Z" fill="#8fb0cf"/>
+  <!-- el macizo -->
+  <path d="M0 404 L40 366 L78 318 L104 262 L124 236 L142 222 L158 230 L176 206 L196 214 L214 196 L236 204 L254 180 L274 194 L292 188 L312 206 L330 198 L350 214 L370 210 L392 236 L414 262 L448 318 L512 356 L512 512 L0 512 Z" fill="url(#n)"/>
+  <!-- cara norte en sombra, con canales de nieve -->
+  <path d="M104 262 L124 236 L142 222 L158 230 L176 206 L196 214 L214 196 L236 204 L254 180 L274 194 L292 188 L312 206 L330 198 L350 214 L370 210 L392 236 L414 262
+           L392 270 L372 252 L352 266 L330 246 L312 262 L292 236 L274 256 L254 226 L236 252 L214 236 L196 256 L176 240 L158 262 L140 252 L122 274 Z" fill="#aec1d4"/>
+  <!-- roca que asoma: bandas oscuras bajo la cresta -->
+  <path d="M150 250 L160 242 L170 262 L158 278 Z M206 248 L216 240 L224 262 L212 272 Z M246 222 L256 214 L262 240 L250 252 Z
+           M286 236 L296 228 L302 252 L290 262 Z M322 246 L332 240 L338 262 L326 270 Z M362 254 L372 248 L380 268 L368 276 Z" fill="#46566a"/>
+  <!-- monte bajo y bosque delante -->
+  <path d="M0 444 Q90 404 170 422 Q260 446 340 414 Q430 384 512 416 L512 512 L0 512 Z" fill="#26323d"/>
+  <!-- la cresta, en blanco -->
+  <path d="M0 404 L40 366 L78 318 L104 262 L124 236 L142 222 L158 230 L176 206 L196 214 L214 196 L236 204 L254 180 L274 194 L292 188 L312 206 L330 198 L350 214 L370 210 L392 236 L414 262 L448 318 L512 356" fill="none" stroke="#ffffff" stroke-width="8" stroke-linejoin="round"/>
+  <!-- la marca de la app: un pico etiquetado -->
+  <line x1="254" y1="180" x2="254" y2="104" stroke="#ffd166" stroke-width="8"/>
+  <circle cx="254" cy="180" r="13" fill="#ffd166"/>
+  <rect x="186" y="62" width="136" height="44" rx="12" fill="#ffd166"/>
 </svg>

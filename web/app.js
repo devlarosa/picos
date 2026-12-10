@@ -22,7 +22,7 @@ const st = {
   segmentos: null,           // crestas unidas entre rayos vecinos
   calculando: false,
   sensor: { rumbo: null, cabeceo: 0, alabeo: 0, precision: null, hay: false },
-  pano: { rumbo: Number(params.get('rumbo') ?? 0), cabeceo: 0, fov: innerWidth < 700 ? 45 : 55 },
+  pano: { rumbo: Number(params.get('rumbo') ?? 0), cabeceo: 0, fov: innerWidth < 700 ? 70 : 60 },
   cajas: [],                 // etiquetas pintadas (para tocarlas)
 };
 
@@ -37,12 +37,13 @@ function calcular(lat, lon) {
   barra(0, 'Preparando…');
   trabajador.postMessage({ tipo: 'calcular', lat, lon, radioKm: cfg.radioKm });
 }
-const FASES = { relieve: 'Relieve', picos: 'Picos', calculando: 'Calculando el horizonte' };
+const FASES = { relieve: 'Relieve', picos: 'Picos', calculando: 'Calculando el horizonte', dibujando: 'Dibujando el relieve' };
 trabajador.onmessage = (e) => {
   const m = e.data;
-  if (m.tipo === 'progreso') barra(m.total ? m.hechas / m.total : 0, `${FASES[m.fase]} ${m.fase === 'calculando' ? '' : `${m.hechas}/${m.total}`}`);
+  if (m.tipo === 'progreso') barra(m.total ? m.hechas / m.total : 0, `${FASES[m.fase]} ${m.fase === 'calculando' || m.fase === 'dibujando' ? '' : `${m.hechas}/${m.total}`}`);
   else if (m.tipo === 'resultado') {
-    st.calculando = false; st.datos = m; st.segmentos = unirCrestas(m);
+    st.calculando = false; st.datos = m; st.segmentos = unirCrestas(m); capa.clave = '';
+    encuadrar();
     $('#progreso').hidden = true;
     avisoPicos(m.descargas.fallosPicos, m.descargas.caidas, m.descargas.pendiente);
     mostrarGuardado(m.guardado);
@@ -93,7 +94,7 @@ function unirCrestas(d) {
 function vista() {
   const W = innerWidth, H = innerHeight;
   if (st.modo === 'panorama') {
-    return { W, H, rumbo: st.pano.rumbo, cabeceo: st.pano.cabeceo, alabeo: 0, f: W / 2 / Math.tan(rad(st.pano.fov / 2)) };
+    return { W, H, rumbo: st.pano.rumbo, cabeceo: st.pano.cabeceo, alabeo: 0, f: W / 2 / Math.tan(rad(st.pano.fov / 2)), plano: true };
   }
   const vw = video.videoWidth || 1080, vh = video.videoHeight || 1920;
   const fVideo = Math.max(vw, vh) / 2 / Math.tan(rad(cfg.fovLargo / 2));
@@ -103,6 +104,11 @@ function vista() {
 }
 // (rumbo, elevación) en grados → punto de pantalla, o null si queda detrás.
 function proyectar(v, az, el) {
+  if (v.plano) {   // panorama: la cámara mira horizontal y el cabeceo desplaza la imagen (las verticales no convergen)
+    const dA = rad(envolver(az - v.rumbo));
+    if (Math.abs(dA) > rad(85)) return null;
+    return [v.W / 2 + v.f * Math.tan(dA), v.H / 2 - (v.f * Math.tan(rad(el))) / Math.cos(dA) + v.f * Math.tan(rad(v.cabeceo))];
+  }
   const dA = rad(envolver(az - v.rumbo)), e = rad(el), p = rad(v.cabeceo);
   const delante = Math.cos(e) * Math.cos(dA), derecha = Math.cos(e) * Math.sin(dA), arriba = Math.sin(e);
   const fw = delante * Math.cos(p) + arriba * Math.sin(p), up = arriba * Math.cos(p) - delante * Math.sin(p);
@@ -144,7 +150,9 @@ function dibujar(c = cx, escala = devicePixelRatio || 1, paraFoto = false) {
     const p = proyectar(v, i * paso, grd(d.horizonte[k]));
     if (p) puntos.push(p);
   }
-  if (pano && puntos.length > 1) {
+  const conRelieve = pano && d.relieve;
+  if (conRelieve) pintarRelieve(c, v, d.relieve);
+  else if (pano && puntos.length > 1) {
     c.beginPath(); c.moveTo(puntos[0][0], v.H + 10);
     for (const [x, y] of puntos) c.lineTo(x, y);
     c.lineTo(puntos[puntos.length - 1][0], v.H + 10); c.closePath();
@@ -153,7 +161,7 @@ function dibujar(c = cx, escala = devicePixelRatio || 1, paraFoto = false) {
     c.fillStyle = g; c.fill();
   }
   // crestas: más claras cuanto más lejos (perspectiva aérea)
-  if (cfg.crestas && st.segmentos) {
+  if (cfg.crestas && st.segmentos && !conRelieve) {
     const s = st.segmentos, rmax = d.radioKm * 1000;
     c.lineWidth = pano ? 1.2 : 1;
     for (let i = 0; i < s.length; i += 5) {
@@ -169,7 +177,7 @@ function dibujar(c = cx, escala = devicePixelRatio || 1, paraFoto = false) {
   if (puntos.length > 1) {
     c.lineJoin = 'round';
     if (!pano) { c.strokeStyle = 'rgba(0,0,0,.45)'; c.lineWidth = 4; trazo(c, puntos); }
-    c.strokeStyle = pano ? '#0e1820' : '#ffffff'; c.lineWidth = pano ? 1.6 : 2; trazo(c, puntos);
+    c.strokeStyle = pano ? 'rgba(14,24,32,.9)' : '#ffffff'; c.lineWidth = pano ? 1.3 : 2; trazo(c, puntos);
   }
   etiquetas(c, v, d, medio, paraFoto);
   // brújula de bolsillo arriba: N/E/S/O
@@ -179,6 +187,35 @@ function dibujar(c = cx, escala = devicePixelRatio || 1, paraFoto = false) {
     const p = proyectar({ ...v, alabeo: 0, cabeceo: 0 }, g, 0);
     if (p) { c.fillStyle = 'rgba(255,255,255,.75)'; c.fillText(t, p[0], v.H - 92); }
   }
+}
+// El relieve en 3D (imagen de 360° del trabajador): una franja por columna de pantalla. Se guarda en una capa
+// y solo se repinta si cambia la vista.
+const capa = { lienzo: document.createElement('canvas'), clave: '' };
+function pintarRelieve(c, v, r) {
+  const dpr = devicePixelRatio || 1, clave = [v.W, v.H, v.rumbo.toFixed(2), v.cabeceo.toFixed(2), v.f.toFixed(1), dpr].join();
+  if (capa.clave !== clave) {
+    capa.clave = clave;
+    const L = capa.lienzo; L.width = Math.round(v.W * dpr); L.height = Math.round(v.H * dpr);
+    const k = L.getContext('2d'); k.setTransform(dpr, 0, 0, dpr, 0, 0); k.imageSmoothingEnabled = true;
+    const desp = v.f * Math.tan(rad(v.cabeceo)), paso = 1;
+    for (let x = 0; x < v.W; x += paso) {
+      const dA = Math.atan((x + paso / 2 - v.W / 2) / v.f), esc = v.f / Math.cos(dA);
+      const col = Math.floor((((v.rumbo + grd(dA)) % 360 + 360) % 360) / r.paso) % r.cols;
+      const y0 = v.H / 2 - esc * r.tMax + desp, alto = esc * r.filas * r.dt;
+      k.drawImage(r.img, col, 0, 1, r.filas, x, y0, paso, alto);
+      if (y0 + alto < v.H) k.drawImage(r.img, col, r.filas - 1, 1, 1, x, y0 + alto - 1, paso, v.H - y0 - alto + 1);   // el suelo, a los pies: se alarga la última fila
+    }
+  }
+  c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.drawImage(capa.lienzo, 0, 0); c.restore();
+}
+// Al llegar un cálculo, el panorama se encuadra para que las cumbres queden en el tercio superior
+function encuadrar() {
+  const h = st.datos.horizonte, n = h.length, i0 = Math.round(st.pano.rumbo / st.datos.pasoAz), mitad = Math.round(st.pano.fov / 2 / st.datos.pasoAz);
+  let max = -90;
+  for (let i = i0 - mitad; i <= i0 + mitad; i++) max = Math.max(max, grd(h[((i % n) + n) % n]));
+  // el punto más alto del horizonte, al 58 % de la altura: arriba queda sitio para las etiquetas
+  const f = innerWidth / 2 / Math.tan(rad(st.pano.fov / 2));
+  st.pano.cabeceo = Math.max(-10, Math.min(30, grd(Math.atan(Math.tan(rad(max)) + (0.08 * innerHeight) / f))));
 }
 function trazo(c, puntos) {
   c.beginPath();
@@ -198,7 +235,7 @@ function etiquetas(c, v, d, medio, paraFoto) {
     .filter((p) => (p.visible || (cfg.ocultos && margen(d, p) > -TAPADO_MAX)) && Math.abs(envolver(p.az - v.rumbo)) < medio)
     .map((p) => ({ p, xy: proyectar(v, p.az, p.ang) }))
     .filter((o) => o.xy && o.xy[0] >= 0 && o.xy[0] <= v.W && o.xy[1] <= v.H);
-  const prioridad = (o) => (o.p.visible ? 1e6 : 0) + o.p.ele - o.p.dist / 25;
+  const prioridad = (o) => (o.p.visible ? 1e6 : 0) + o.p.ele + 600 * Math.log10(1 + (o.p.aislamiento ?? 0) / 1000) - o.p.dist / 25;
   lista.sort((a, b) => prioridad(b) - prioridad(a));
   const FILAS = 7, ALTO = 34, ARRIBA = 92, ocupado = Array.from({ length: FILAS }, () => []);
   c.textAlign = 'left';
@@ -237,20 +274,20 @@ function bucle() {
 }
 
 function pintarEstado() {
-  const u = st.ubic, d = st.datos, v = vista(), partes = [];
+  const u = st.ubic, d = st.datos, v = vista(), partes = [], consejos = [];
   if (u) partes.push(u.manual ? '📍 punto manual' : `📍 ±${nf(u.precision)} m`);
   if (d) {
     const vis = d.picos.filter((p) => p.visible).length;
     partes.push(`<b>${nf(d.suelo ?? 0)} m</b>`, `${vis} picos a la vista de ${d.picos.length} en ${d.radioKm} km`);
-    if (!vis && d.picos.length && !cfg.ocultos) partes.push('<b>el terreno cercano los tapa</b>: activa «picos tapados» en Ajustes o busca un sitio más despejado');
+    if (!vis && d.picos.length && !cfg.ocultos) consejos.push('<b>El terreno cercano tapa los picos.</b> Activa «picos tapados» en Ajustes o busca un sitio más despejado.');
   }
   partes.push(`rumbo <b>${nf(((v.rumbo % 360) + 360) % 360)}°</b>`);
   if (st.modo === 'camara') {
     if (!st.sensor.hay) partes.push('sin brújula');
     if (cfg.ajusteRumbo || cfg.ajusteCabeceo) partes.push(`ajuste ${cfg.ajusteRumbo >= 0 ? '+' : ''}${nf(cfg.ajusteRumbo, 1)}°`);
-    if (st.sensor.precision != null && st.sensor.precision > 15) partes.push(`<b>brújula ±${nf(st.sensor.precision)}°</b>: mueve el móvil en ocho`);
+    if (st.sensor.precision != null && st.sensor.precision > 15) consejos.push(`<b>Brújula imprecisa (±${nf(st.sensor.precision)}°).</b> Mueve el móvil dibujando un ocho.`);
   }
-  const html = partes.join(' · ');
+  const html = partes.join(' · ') + consejos.map((c) => `<div class="consejo">${c}</div>`).join('');
   if (html !== pintarEstado.ultimo) { $('#linea-estado').innerHTML = html; pintarEstado.ultimo = html; }
 }
 

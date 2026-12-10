@@ -108,11 +108,13 @@ function teselasNecesarias(lat, lon, r, z) {
 }
 
 // Altura (m) en un punto, interpolada, al nivel z. NaN si falta la tesela.
+let ultZ = -1, ultX = -1, ultY = -1, ultT = null;
 function pixel(z, X, Y) {
   const n = 2 ** z * 256;
   X = ((X % n) + n) % n;
-  const t = alturas.get(`${z}/${X >> 8}/${Y >> 8}`);
-  return t ? t[(Y & 255) * 256 + (X & 255)] : NaN;
+  const tx = X >> 8, ty = Y >> 8;
+  if (tx !== ultX || ty !== ultY || z !== ultZ) { ultZ = z; ultX = tx; ultY = ty; ultT = alturas.get(`${z}/${tx}/${ty}`); }
+  return ultT ? ultT[(Y & 255) * 256 + (X & 255)] : NaN;
 }
 function altura(lat, lon, z) {
   const fx = xTesela(lon, z) * 256 - 0.5, fy = yTesela(lat, z) * 256 - 0.5;
@@ -230,6 +232,69 @@ async function aplicar(fuente, res) {
 }
 const todosLosPicos = (celdas) => celdas.flatMap((c) => combinar(c.g.osm, c.g.wd));
 
+// ------------------------------------------------------------ relieve dibujado (vista panorámica en 3D)
+// Una imagen de 360°: columnas cada IMG_AZ grados y filas uniformes en tan(elevación), de modo que en pantalla cada
+// columna se proyecta con una sola escala vertical. Se pinta como un «voxel space»: cada rayo avanza de cerca a lejos
+// y solo dibuja lo que asoma por encima de lo ya pintado; luz de ladera (sombreado), neblina según la distancia
+// y una línea en cada borde donde una ladera cercana tapa otra lejana (las siluetas de las crestas).
+const IMG_AZ = 0.1, IMG_T_MAX = Math.tan(rad(40)), IMG_T_MIN = Math.tan(rad(-25)), IMG_DT = 0.0016;
+const IMG_COLS = Math.round(360 / IMG_AZ), IMG_ROWS = Math.ceil((IMG_T_MAX - IMG_T_MIN) / IMG_DT);
+const LUZ = (() => { const az = rad(315), alt = rad(40); return [Math.sin(az) * Math.cos(alt), Math.cos(az) * Math.cos(alt), Math.sin(alt)]; })();   // [E, N, arriba]
+const NIEBLA = [178, 196, 214];
+
+function colorTerreno(lat, lon, h, d, z, sa, ca, cosLat) {
+  const e = Math.max(20, d * 0.006);
+  const dLat = grd(e / R), dLon = grd(e / (R * cosLat));
+  const hE = altura(lat, lon + dLon, z), hO = altura(lat, lon - dLon, z), hN = altura(lat + dLat, lon, z), hS = altura(lat - dLat, lon, z);
+  const gx = Number.isFinite(hE - hO) ? (hE - hO) / (2 * e) : 0, gy = Number.isFinite(hN - hS) ? (hN - hS) / (2 * e) : 0;
+  const nl = Math.hypot(gx, gy, 1);
+  let luz = (-gx * LUZ[0] - gy * LUZ[1] + LUZ[2]) / nl;            // lambert con la normal (-gx, -gy, 1)
+  luz = 0.22 + 1.0 * Math.max(0, luz) ** 1.4;
+  // color de base según la cota: prado/bosque abajo, roca gris arriba, algo más claro en lo muy alto
+  const tR = Math.min(1, Math.max(0, (h - 900) / 1300));
+  let r = 74 + (128 - 74) * tR, g = 92 + (124 - 92) * tR, b = 66 + (118 - 66) * tR;
+  if (h > 2300) { const k = Math.min(1, (h - 2300) / 400) * 0.35; r += (235 - r) * k; g += (238 - g) * k; b += (242 - b) * k; }
+  r *= luz; g *= luz; b *= luz;
+  const f = 1 - Math.exp(-d / 22_000);                               // perspectiva aérea
+  return [r + (NIEBLA[0] - r) * f, g + (NIEBLA[1] - g) * f, b + (NIEBLA[2] - b) * f];
+}
+
+function renderizar(lat, lon, h0, r) {
+  const cosLat = Math.cos(rad(lat));
+  const px = new Uint8ClampedArray(IMG_COLS * IMG_ROWS * 4), dist = new Float32Array(IMG_ROWS);
+  for (let c = 0; c < IMG_COLS; c++) {
+    const az = rad(c * IMG_AZ), sa = Math.sin(az), ca = Math.cos(az);
+    let arriba = IMG_ROWS;   // primera fila ya pintada (de abajo arriba)
+    dist.fill(0);
+    for (let d = 15; d <= r && arriba > 0; d += pasoSiguiente(d)) {
+      const la = lat + grd((d * ca) / R), lo = lon + grd((d * sa) / (R * cosLat)), z = nivelPara(d);
+      const h = altura(la, lo, z);
+      if (!Number.isFinite(h)) continue;
+      const t = (h - h0 - (d * d) / (2 * R) * (1 - REFRACCION)) / d;
+      const fila = Math.max(0, Math.ceil((IMG_T_MAX - t) / IMG_DT));
+      if (fila >= arriba) continue;
+      const [cr, cg, cb] = colorTerreno(la, lo, h, d, z, sa, ca, cosLat);
+      for (let f = fila; f < arriba; f++) {
+        const i = (f * IMG_COLS + c) * 4;
+        px[i] = cr; px[i + 1] = cg; px[i + 2] = cb; px[i + 3] = 255; dist[f] = d;
+      }
+      arriba = fila;
+    }
+    // siluetas: donde lo de arriba está bastante más lejos que lo de abajo (y la línea del cielo)
+    for (let f = Math.max(arriba, 0); f < IMG_ROWS; f++) {
+      const dAqui = dist[f], dArriba = f > 0 ? dist[f - 1] : Infinity;
+      const borde = f === arriba || (dArriba > dAqui * 1.3 + 60);
+      if (!borde || !dAqui) continue;
+      const fuerza = f === arriba ? 0.85 : Math.max(0.25, 0.8 - Math.sqrt(dAqui / r) * 0.9);
+      const i = (f * IMG_COLS + c) * 4;
+      px[i] *= 1 - fuerza; px[i + 1] *= 1 - fuerza; px[i + 2] = px[i + 2] * (1 - fuerza) + 10 * fuerza;
+    }
+  }
+  const lienzo = new OffscreenCanvas(IMG_COLS, IMG_ROWS);
+  lienzo.getContext('2d').putImageData(new ImageData(px, IMG_COLS, IMG_ROWS), 0, 0);
+  return { img: lienzo.transferToImageBitmap(), paso: IMG_AZ, tMax: IMG_T_MAX, dt: IMG_DT, filas: IMG_ROWS, cols: IMG_COLS };
+}
+
 // ------------------------------------------------------------ cálculo
 // Ángulo de elevación (rad) de un punto a distancia d con altura h, visto desde h0, con curvatura y refracción.
 const angulo = (h, d, h0) => Math.atan2(h - h0 - (d * d) / (2 * R) * (1 - REFRACCION), d);
@@ -262,6 +327,17 @@ function visibilidad(picos, { lat, lon, r, h0, horizonte }) {
       visible = ang >= max - rad(0.05);
     }
     vistos.push({ nombre: p.nombre, fuente: p.fuente, ele: Math.round(ele), eleOsm: p.ele, lat: p.lat, lon: p.lon, az, ang: grd(ang), dist: d, visible });
+  }
+  // aislamiento: distancia al pico más alto más cercano (hasta 50 km). Un pico que domina su zona pesa más
+  // que una cota cualquiera de igual altura; las etiquetas se ordenan con esto (como la prominencia).
+  for (const a of vistos) {
+    let m = 50_000;
+    for (const b of vistos) {
+      if (b.ele <= a.ele || b === a) continue;
+      const dd = Math.hypot((b.lat - a.lat) * 111_195, (b.lon - a.lon) * 111_195 * cosLat);
+      if (dd < m) m = dd;
+    }
+    a.aislamiento = m;
   }
   return vistos;
 }
@@ -320,6 +396,9 @@ async function calcular({ lat, lon, radioKm }) {
     if (i % 90 === 0) avisar({ tipo: 'progreso', fase: 'calculando', hechas: i, total: N_AZ });
   }
 
+  avisar({ tipo: 'progreso', fase: 'dibujando', hechas: 0, total: 1 });
+  const relieve = renderizar(lat, lon, h0, r);
+
   // 3. picos: se espera a Wikidata (suele tardar segundos) y, como mucho 5 s más, a Overpass; si tarda, va después
   avisar({ tipo: 'progreso', fase: 'picos', hechas: 0, total: 1 });
   await Promise.race([Promise.all([hechoWd, hechoOsm]), Promise.all([hechoWd, esperar(5000)])]);
@@ -329,10 +408,10 @@ async function calcular({ lat, lon, radioKm }) {
   if (yo !== calculo) return;
   postMessage({
     tipo: 'resultado', lat, lon, radioKm, h0, suelo, pasoAz: PASO_AZ, maxCrestas: MAX_CRESTAS,
-    horizonte, distHorizonte, crestas, picos: visibilidad(todosLosPicos(celdas), vista),
+    horizonte, distHorizonte, crestas, relieve, picos: visibilidad(todosLosPicos(celdas), vista),
     descargas: { teselasRed: estado.red, teselasCache: estado.cache, celdasPicos: celdas.length, fallosPicos: sinPicos(), caidas: caidas(), pendiente: estadoFuente.osm === 'pendiente' },
     guardado: { teselas: await contar('teselas'), celdasPicos: await contar('picos') },
-  }, [horizonte.buffer, distHorizonte.buffer, crestas.buffer]);
+  }, [horizonte.buffer, distHorizonte.buffer, crestas.buffer, relieve.img]);
 
   // 4. si Overpass llega tarde, se añaden sus picos
   if (estadoFuente.osm === 'pendiente') {
@@ -340,7 +419,7 @@ async function calcular({ lat, lon, radioKm }) {
     if (yo !== calculo) return;
     postMessage({ tipo: 'picos', picos: visibilidad(todosLosPicos(celdas), vista), caidas: caidas(), fallosPicos: sinPicos() });
   }
-  if (yo === calculo) alturas.clear();   // libera memoria: lo descargado ya está en IndexedDB
+  if (yo === calculo) { alturas.clear(); ultT = null; ultZ = -1; }   // libera memoria: lo descargado ya está en IndexedDB
 }
 
 onmessage = async (e) => {
